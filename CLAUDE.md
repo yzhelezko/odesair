@@ -33,6 +33,7 @@ siren poller ─┘     (alert events go straight to the inbox)
 | `tools.go` | `send_alert`, `get_recent_messages`, send guards, alert memory, fixed alert start/end posts |
 | `llm.go` | OpenAI-compatible chat completions client with tool calling |
 | `responses.go` | Responses API client for the ChatGPT backend (SSE, tool calling) |
+| `anthropic.go` | Anthropic Messages API client via official Go SDK v2 (SSE, tool calling, thinking, prompt caching) |
 | `openai_auth.go` | ChatGPT sign-in (OAuth with PKCE), token file, refresh |
 | `k8s_secret.go` | Writes a refreshed token back into its Kubernetes Secret |
 
@@ -47,7 +48,7 @@ siren poller ─┘     (alert events go straight to the inbox)
 
 ## Invariants
 
-- **Cache prefix.** Each request must extend the previous one byte for byte: static system prompt, static tools, history stored exactly as sent (including the model's reasoning: `reasoning_content` on chat completions, encrypted reasoning items on the Responses API), all per-turn state in the newest user message. History is trimmed rarely and in one step (down to 60% of the budget), then the next turn restates sent alerts. Do not put time or other dynamic data in the system prompt.
+- **Cache prefix.** Each request must extend the previous one byte for byte: static system prompt, static tools, history stored exactly as sent (including the model's reasoning: `reasoning_content` on chat completions, encrypted reasoning items on the Responses API, `thinking` with `signature` and `redacted_thinking` blocks on Anthropic), all per-turn state in the newest user message. History is trimmed rarely and in one step (down to 60% of the budget), then the next turn restates sent alerts. Do not put time or other dynamic data in the system prompt.
 - **No duplicate alerts on retry.** A turn is retried only if the LLM failed before any alert was sent.
 - **Context budget** is in tokens; bytes-per-token is calibrated from the provider's reported `prompt_tokens`.
 
@@ -58,9 +59,11 @@ siren poller ─┘     (alert events go straight to the inbox)
 | `APPID`, `APPHASH`, `PHONE_NUMBER` | — | Required. Telegram credentials |
 | `TG_PASSWORD` | empty | 2FA password, only for first login |
 | `API_KEY` | — | LLM key. Not needed with ChatGPT sign-in |
-| `LLM_BASE_URL` | `https://api.z.ai/api/coding/paas/v4` | `/chat/completions` is appended |
-| `LLM_MODEL` | `glm-5.3` | `openai/<id>` with no `LLM_BASE_URL` selects ChatGPT sign-in and the Responses API |
-| `LLM_EFFORT` | `medium` | Reasoning effort; empty omits it |
+| `LLM_API` | empty (auto) | Wire protocol: `chat`, `openai`, or `anthropic`. When unset, `openai/<id>` and `anthropic/<id>` without `LLM_BASE_URL` select Responses / Messages API |
+| `LLM_BASE_URL` | `https://api.z.ai/api/coding/paas/v4` | `/chat/completions` is appended for `chat`; defaults to `https://api.anthropic.com` for `anthropic` (a trailing `/v1` is tolerated) |
+| `LLM_MODEL` | `glm-5.3` | `openai/<id>` or `anthropic/<id>` with no `LLM_BASE_URL` selects ChatGPT Responses API or direct Anthropic Messages API; with `LLM_BASE_URL` and unset `LLM_API`, the prefix stays intact (OpenRouter) |
+| `LLM_EFFORT` | `medium` | Reasoning effort; empty omits it. On Anthropic: adaptive thinking + `output_config.effort` on Claude 4.6+/5.x, manual `budget_tokens` on 3.7–4.5, `none`/`disabled` disables thinking |
+| `LLM_MAX_TOKENS` | `16384` (Anthropic) | Optional max output tokens cap for Anthropic Messages API |
 | `OPENAI_AUTH_FILE` | `config/openai-auth.json` | Token file written by `make login` |
 | `OPENAI_AUTH_SECRET` | empty | Kubernetes Secret the token file is mounted from; refreshed tokens are patched into it (key = file name). Needs `deploy/rbac.yaml` |
 | `LLM_CONTEXT_TOKENS` | `32000` | System prompt + history |
@@ -84,6 +87,7 @@ Deploy: k8s Deployment, 1 replica; container cwd is `/`, so config mounts at `/c
 
 - Running locally uses the same Telegram session as the deployed pod. Two clients on one auth key can get the session revoked (`AUTH_KEY_DUPLICATED`); stop the pod first or ask before running.
 - GLM `reasoning_effort`: 5.3 accepts only `low`/`high`/`max` and cannot disable thinking; 5.2 maps `low`/`medium` to `high` and skips thinking on `none`/`minimal`.
+- Anthropic `thinking`/`effort`: Claude 4.6+/5.x use adaptive thinking (`thinking.type=adaptive`) + `output_config.effort`, and some models (e.g. Opus 5.5) reject `thinking.type=disabled`; Claude 3.7–4.5 use manual `budget_tokens` (`< max_tokens`). Prompt caching pins the system prompt explicitly and uses top-level automatic `cache_control` for the rolling conversation tail; `prompt_tokens` sums uncached, cache-creation, and cache-read input tokens.
 - Z.ai's subscription terms restrict the Coding Plan endpoint to supported coding tools; a bot calling it directly may be throttled or cut off.
 - ChatGPT sign-in: the token is refreshed from 3 days before it expires. If refreshing keeps failing, alerts posted in the last 2 days carry a "token expires in 2 days / 1 day" line; once it expires the agent stops until a new `make login`.
 - ChatGPT sign-in: the refresh token rotates on every refresh and the new one is written back, to the token file or to its Secret. One login must live in one place only; a second copy goes stale and its refresh fails. A replaced token file is picked up without a restart, so the Secret has to be mounted as a directory, not with `subPath`.

@@ -73,10 +73,14 @@ type chatResponse struct {
 }
 
 func newLLM(cfg LLMConfig) LLM {
-	if cfg.OpenAI {
+	switch cfg.API {
+	case llmAPIOpenAI:
 		return NewResponsesClient(cfg)
+	case llmAPIAnthropic:
+		return NewAnthropicClient(cfg)
+	default:
+		return NewChatClient(cfg)
 	}
-	return NewChatClient(cfg)
 }
 
 // retry repeats fn while it reports a retryable error, up to llmAttempts calls.

@@ -15,21 +15,28 @@ const (
 	sirenURL    = "https://siren.pp.ua/api/v3/alerts/964"
 	timezone    = "Europe/Kyiv"
 
-	defaultLLMBaseURL = "https://api.z.ai/api/coding/paas/v4"
-	defaultLLMModel   = "glm-5.3"
-	defaultLLMEffort  = "medium"
-	defaultAuthFile   = "config/openai-auth.json"
-	openaiModelPrefix = "openai/"
-	minContextTokens  = 4000
+	defaultLLMBaseURL    = "https://api.z.ai/api/coding/paas/v4"
+	defaultLLMModel      = "glm-5.3"
+	defaultLLMEffort     = "medium"
+	defaultAuthFile      = "config/openai-auth.json"
+	openaiModelPrefix    = "openai/"
+	anthropicModelPrefix = "anthropic/"
+	minContextTokens     = 4000
+
+	llmAPIChat      = "chat"
+	llmAPIOpenAI    = "openai"
+	llmAPIAnthropic = "anthropic"
 )
 
 type LLMConfig struct {
-	// OpenAI selects ChatGPT sign-in and the Responses API; BaseURL and Key are then unused.
-	OpenAI        bool
+	// API selects the wire protocol: "chat" (OpenAI chat completions),
+	// "openai" (ChatGPT sign-in + Responses API), or "anthropic" (Messages API).
+	API           string
 	BaseURL       string
 	Model         string
 	Key           string
 	Effort        string
+	MaxTokens     int
 	AuthFile      string
 	AuthSecret    string
 	ContextTokens int
@@ -53,6 +60,7 @@ type Config struct {
 func loadLLMConfig() (LLMConfig, error) {
 	var errs []error
 	cfg := LLMConfig{
+		API:        strings.ToLower(getEnv("LLM_API", "")),
 		BaseURL:    defaultLLMBaseURL,
 		Model:      getEnv("LLM_MODEL", defaultLLMModel),
 		Key:        getEnv("API_KEY", ""),
@@ -60,15 +68,57 @@ func loadLLMConfig() (LLMConfig, error) {
 		AuthFile:   getEnv("OPENAI_AUTH_FILE", defaultAuthFile),
 		AuthSecret: getEnv("OPENAI_AUTH_SECRET", ""),
 	}
-	// With a custom endpoint, openai/<id> is that endpoint's own model id (OpenRouter).
+	// With a custom endpoint and unset LLM_API, openai/<id> or anthropic/<id>
+	// is that endpoint's own model id (OpenRouter).
 	base, custom := os.LookupEnv("LLM_BASE_URL")
 	if custom {
 		cfg.BaseURL = strings.TrimRight(strings.TrimSpace(base), "/")
 	}
-	if model, ok := strings.CutPrefix(cfg.Model, openaiModelPrefix); ok && !custom {
-		cfg.OpenAI, cfg.Model = true, model
-	} else if cfg.Key == "" {
+
+	switch cfg.API {
+	case "":
+		switch {
+		case !custom && strings.HasPrefix(cfg.Model, openaiModelPrefix):
+			cfg.API = llmAPIOpenAI
+			cfg.Model = strings.TrimPrefix(cfg.Model, openaiModelPrefix)
+			cfg.BaseURL = openaiResponsesURL
+		case !custom && strings.HasPrefix(cfg.Model, anthropicModelPrefix):
+			cfg.API = llmAPIAnthropic
+			cfg.Model = strings.TrimPrefix(cfg.Model, anthropicModelPrefix)
+			cfg.BaseURL = defaultAnthropicBaseURL
+		default:
+			cfg.API = llmAPIChat
+		}
+	case llmAPIChat:
+	case llmAPIOpenAI:
+		cfg.Model = strings.TrimPrefix(cfg.Model, openaiModelPrefix)
+		cfg.BaseURL = openaiResponsesURL
+	case llmAPIAnthropic:
+		cfg.Model = strings.TrimPrefix(cfg.Model, anthropicModelPrefix)
+		if !custom {
+			cfg.BaseURL = defaultAnthropicBaseURL
+		}
+	default:
+		errs = append(errs, fmt.Errorf("LLM_API must be one of %s, %s, %s", llmAPIChat, llmAPIOpenAI, llmAPIAnthropic))
+	}
+
+	if cfg.Model == "" {
+		errs = append(errs, errors.New("LLM_MODEL is empty"))
+	}
+	if cfg.API != llmAPIOpenAI && cfg.Key == "" {
 		errs = append(errs, errors.New("API_KEY is required"))
+	}
+	if cfg.API != llmAPIOpenAI && cfg.BaseURL == "" {
+		errs = append(errs, errors.New("LLM_BASE_URL is empty"))
+	}
+
+	if raw, ok := os.LookupEnv("LLM_MAX_TOKENS"); ok {
+		v, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || v <= 0 {
+			errs = append(errs, errors.New("LLM_MAX_TOKENS must be a positive integer"))
+		} else {
+			cfg.MaxTokens = v
+		}
 	}
 
 	var err error

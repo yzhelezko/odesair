@@ -53,11 +53,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("system prompt: %w", err)
 	}
-	endpoint := cfg.LLM.BaseURL
-	if cfg.LLM.OpenAI {
-		endpoint = openaiResponsesURL
-	}
-	slog.Info("config", "llm", endpoint, "model", cfg.LLM.Model, "effort", cfg.LLM.Effort,
+	slog.Info("config", "llm_api", cfg.LLM.API, "llm", cfg.LLM.BaseURL, "model", cfg.LLM.Model, "effort", cfg.LLM.Effort,
 		"context_tokens", cfg.LLM.ContextTokens, "sources", cfg.Sources, "out", cfg.OutChannel,
 		"send", cfg.SendEnabled)
 
